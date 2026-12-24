@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://tchesseludovic17-cloud.github.io/-ingravity-website/sitemap.xml
