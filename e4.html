@@ -1,0 +1,671 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>E4 — Tests de logique pure</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 2rem 1rem 4rem;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #f6f7f9; color: #16181d;
+  }
+  main { max-width: 900px; margin: 0 auto; }
+  h1 { font-size: 1.4rem; margin: 0 0 .25rem; }
+  .sub { margin: 0 0 1.5rem; font-size: .85rem; color: #6b7280; font-family: ui-monospace, Menlo, monospace; }
+  .card { background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 1.25rem; margin-bottom: 1.25rem; }
+  .summary { display: flex; gap: 1.5rem; flex-wrap: wrap; align-items: baseline; }
+  .stat { display: flex; flex-direction: column; }
+  .stat .n { font-size: 2rem; font-weight: 800; line-height: 1; }
+  .stat .l { font-size: .72rem; text-transform: uppercase; letter-spacing: .07em; color: #6b7280; margin-top: .25rem; }
+  .ok { color: #15803d; } .ko { color: #b91c1c; } .neutral { color: #374151; }
+  .verdict { margin-top: 1rem; padding: .75rem 1rem; border-radius: 8px; font-weight: 700; font-size: .9rem; }
+  .verdict.pass { background: #f0fdf4; border: 1px solid #bbf7d0; color: #15803d; }
+  .verdict.fail { background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; }
+  .verdict.wait { background: #fefce8; border: 1px solid #fde68a; color: #92400e; }
+  .pre { font-size: .82rem; color: #6b7280; margin-top: .75rem; }
+  .pre b { color: #16181d; }
+  table { width: 100%; border-collapse: collapse; font-size: .86rem; }
+  th, td { text-align: left; padding: .45rem .5rem; border-bottom: 1px solid #eef0f3; vertical-align: top; }
+  th { font-size: .7rem; text-transform: uppercase; letter-spacing: .06em; color: #6b7280; }
+  .badge { display: inline-block; padding: .1rem .45rem; border-radius: 999px; font-size: .68rem; font-weight: 800; letter-spacing: .05em; }
+  .badge.pass { background: #dcfce7; color: #15803d; }
+  .badge.fail { background: #fee2e2; color: #b91c1c; }
+  .suite { font-size: .7rem; text-transform: uppercase; letter-spacing: .06em; color: #6b7280; }
+  .detail { font-family: ui-monospace, Menlo, monospace; font-size: .78rem; color: #b91c1c; margin-top: .2rem; }
+  .filters { display: flex; gap: .5rem; margin-bottom: 1rem; flex-wrap: wrap; }
+  .filters button {
+    padding: .4rem .9rem; font: inherit; font-size: .82rem; font-weight: 600;
+    border: 1px solid #d1d5db; background: #fff; color: inherit; border-radius: 999px; cursor: pointer;
+  }
+  .filters button[aria-pressed="true"] { background: #f6821f; border-color: #f6821f; color: #fff; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #0f1115; color: #e6e8ec; }
+    .card { background: #15181e; border-color: #262b34; }
+    th, td { border-color: #262b34; }
+    .filters button { background: #171a21; border-color: #2b303b; }
+    .verdict.pass { background: #0d1f14; border-color: #1c5133; }
+    .verdict.fail { background: #23100f; border-color: #5c2320; }
+    .verdict.wait { background: #1f1a08; border-color: #5c4a10; }
+    .badge.pass { background: #14351f; color: #6ee7a0; }
+    .badge.fail { background: #3a1512; color: #fca5a5; }
+    .pre b { color: #e6e8ec; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>E4 — Tests de logique pure</h1>
+  <p class="sub">56 cas · validation · transitions · routage · CSRF · JWT Access</p>
+
+  <div class="card">
+    <div class="summary">
+      <div class="stat"><span class="n neutral" id="n-total">—</span><span class="l">Total</span></div>
+      <div class="stat"><span class="n ok" id="n-pass">—</span><span class="l">Réussis</span></div>
+      <div class="stat"><span class="n ko" id="n-fail">—</span><span class="l">Échoués</span></div>
+    </div>
+    <div class="verdict wait" id="verdict">Exécution en cours…</div>
+    <div class="pre" id="preflight"></div>
+  </div>
+
+  <div class="card">
+    <div class="filters">
+      <button type="button" data-filter="all" aria-pressed="true">Tous</button>
+      <button type="button" data-filter="fail" aria-pressed="false">Échecs uniquement</button>
+      <button type="button" data-filter="pass" aria-pressed="false">Réussites uniquement</button>
+    </div>
+    <table>
+      <thead>
+        <tr><th style="width:90px">Résultat</th><th style="width:130px">Suite</th><th>Cas</th></tr>
+      </thead>
+      <tbody id="rows">
+        <tr><td colspan="3" class="suite">Chargement…</td></tr>
+      </tbody>
+    </table>
+  </div>
+</main>
+
+<script type="module">
+/* ==========================================================================
+   SOURCES DES MODULES RÉELS — copiées telles quelles depuis le workspace.
+   Aucune réécriture, aucun eval, aucun new Function, aucun appel réseau.
+   ========================================================================== */
+
+/* ---------- src/lib/validate.js ---------- */
+export const LIMITS = {
+  title: 200,
+  slug: 120,
+  body: 200 * 1024,
+  metaTitle: 70,
+  metaDescription: 180,
+  canonicalUrl: 2048,
+  pageSize: 20,
+  pageSizeMax: 100,
+};
+
+const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export function validateSlug(slug) {
+  if (typeof slug !== "string") return "slug must be a string";
+  if (!slug) return "slug is required";
+  if (slug.length > LIMITS.slug) return `slug must be <= ${LIMITS.slug} characters`;
+  if (!SLUG_RE.test(slug)) return "slug must be lowercase alphanumeric words separated by single hyphens";
+  return null;
+}
+
+export function validateTitle(title) {
+  if (typeof title !== "string") return "title must be a string";
+  const t = title.trim();
+  if (!t) return "title is required";
+  if (t.length > LIMITS.title) return `title must be <= ${LIMITS.title} characters`;
+  return null;
+}
+
+export function validateBody(body) {
+  if (typeof body !== "string") return "body_md must be a string";
+  if (!body.trim()) return "body_md is required";
+  if (body.length > LIMITS.body) return `body_md must be <= ${LIMITS.body} bytes`;
+  return null;
+}
+
+export function validateOptionalString(value, field, max) {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string") return `${field} must be a string`;
+  if (value.length > max) return `${field} must be <= ${max} characters`;
+  return null;
+}
+
+export function validateCanonicalUrl(value) {
+  const basic = validateOptionalString(value, "canonical_url", LIMITS.canonicalUrl);
+  if (basic) return basic;
+  if (value === undefined || value === null || value === "") return null;
+  try {
+    const u = new URL(value);
+    if (u.protocol !== "https:") return "canonical_url must use https";
+    return null;
+  } catch {
+    return "canonical_url must be an absolute URL";
+  }
+}
+
+export function validateCreate(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return { error: "Body must be a JSON object" };
+  }
+  for (const check of [
+    validateTitle(input.title),
+    validateSlug(input.slug),
+    validateBody(input.body_md),
+    validateOptionalString(input.meta_title, "meta_title", LIMITS.metaTitle),
+    validateOptionalString(input.meta_description, "meta_description", LIMITS.metaDescription),
+    validateCanonicalUrl(input.canonical_url),
+  ]) {
+    if (check) return { error: check };
+  }
+  return {
+    value: {
+      title: input.title.trim(),
+      slug: input.slug.trim(),
+      body_md: input.body_md,
+      meta_title: input.meta_title || null,
+      meta_description: input.meta_description || null,
+      canonical_url: input.canonical_url || null,
+      source: input.source === "agent" ? "agent" : "human",
+    },
+  };
+}
+
+export function validateUpdate(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return { error: "Body must be a JSON object" };
+  }
+  const value = {};
+  if (input.title !== undefined) {
+    const err = validateTitle(input.title);
+    if (err) return { error: err };
+    value.title = input.title.trim();
+  }
+  if (input.slug !== undefined) {
+    const err = validateSlug(input.slug);
+    if (err) return { error: err };
+    value.slug = input.slug.trim();
+  }
+  if (input.status !== undefined) {
+    if (typeof input.status !== "string") return { error: "status must be a string" };
+    value.status = input.status;
+  }
+  if (Object.keys(value).length === 0) return { error: "No updatable field provided" };
+  return { value };
+}
+
+/* ---------- src/lib/csrf.js ---------- */
+const TTL_MS = 2 * 60 * 60 * 1000;
+const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+
+function toB64url(bytes) {
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function fromB64url(value) {
+  const padded = value.replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+async function importKey(secret) {
+  return crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"],
+  );
+}
+
+function subjectOf(identity) {
+  return identity.sub || identity.email;
+}
+
+export async function issueCsrfToken(env, identity) {
+  if (!env.CSRF_SECRET) throw new Error("CSRF_SECRET is not configured");
+  const payload = JSON.stringify({
+    sub: subjectOf(identity),
+    exp: Date.now() + TTL_MS,
+    n: crypto.randomUUID(),
+  });
+  const encoded = toB64url(new TextEncoder().encode(payload));
+  const key = await importKey(env.CSRF_SECRET);
+  const signature = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(encoded));
+  return `${encoded}.${toB64url(new Uint8Array(signature))}`;
+}
+
+export async function verifyCsrfToken(env, identity, token) {
+  if (!env.CSRF_SECRET) return false;
+  if (typeof token !== "string" || token.length === 0 || token.length > 4096) return false;
+  const parts = token.split(".");
+  if (parts.length !== 2) return false;
+  const [encoded, signature] = parts;
+  let valid = false;
+  try {
+    const key = await importKey(env.CSRF_SECRET);
+    valid = await crypto.subtle.verify("HMAC", key, fromB64url(signature), new TextEncoder().encode(encoded));
+  } catch {
+    return false;
+  }
+  if (!valid) return false;
+  let payload;
+  try {
+    payload = JSON.parse(new TextDecoder().decode(fromB64url(encoded)));
+  } catch {
+    return false;
+  }
+  if (typeof payload.exp !== "number" || payload.exp < Date.now()) return false;
+  return payload.sub === subjectOf(identity);
+}
+
+/* ---------- src/auth/access.js ---------- */
+const JWKS_TTL_MS = 60 * 60 * 1000;
+let jwksCache = { url: null, keys: null, fetchedAt: 0 };
+
+function b64urlToBytes(value) {
+  const padded = value.replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(padded + "=".repeat((4 - (padded.length % 4)) % 4));
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+function decodeJson(value) {
+  return JSON.parse(new TextDecoder().decode(b64urlToBytes(value)));
+}
+
+async function getJwks(teamDomain) {
+  const url = `https://${teamDomain}/cdn-cgi/access/certs`;
+  const now = Date.now();
+  if (jwksCache.url === url && jwksCache.keys && now - jwksCache.fetchedAt < JWKS_TTL_MS) {
+    return jwksCache.keys;
+  }
+  const res = await fetch(url, { cf: { cacheTtl: 3600, cacheEverything: true } });
+  if (!res.ok) throw new Error(`JWKS fetch failed: ${res.status}`);
+  const data = await res.json();
+  const keys = Array.isArray(data.keys) ? data.keys : [];
+  if (keys.length === 0) throw new Error("JWKS contained no keys");
+  jwksCache = { url, keys, fetchedAt: now };
+  return keys;
+}
+
+function importAlgorithm(jwk) {
+  if (jwk.kty === "EC") {
+    return {
+      importParams: { name: "ECDSA", namedCurve: jwk.crv || "P-256" },
+      verifyParams: { name: "ECDSA", hash: "SHA-256" },
+    };
+  }
+  return {
+    importParams: { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    verifyParams: { name: "RSASSA-PKCS1-v1_5" },
+  };
+}
+
+export async function verifyAccessJwt(request, env) {
+  const token = request.headers.get("Cf-Access-Jwt-Assertion");
+  if (!token) return { ok: false, status: 401, error: "missing_access_token" };
+
+  const teamDomain = String(env.ACCESS_TEAM_DOMAIN || "")
+    .trim()
+    .replace(/^https?:\/\//i, "")
+    .replace(/\/+$/, "");
+  const audienceRaw = env.ACCESS_AUD_ADMIN;
+  if (!teamDomain || !audienceRaw || teamDomain.startsWith("REPLACE_ME")) {
+    return { ok: false, status: 500, error: "access_not_configured" };
+  }
+
+  const audiences = String(audienceRaw)
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const parts = token.split(".");
+  if (parts.length !== 3) return { ok: false, status: 401, error: "malformed_token" };
+
+  let header;
+  let payload;
+  try {
+    header = decodeJson(parts[0]);
+    payload = decodeJson(parts[1]);
+  } catch {
+    return { ok: false, status: 401, error: "malformed_token" };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000) - 60;
+  if (typeof payload.exp !== "number" || payload.exp < nowSec) {
+    return { ok: false, status: 401, error: "token_expired" };
+  }
+  if (payload.iss !== `https://${teamDomain}`) {
+    return { ok: false, status: 401, error: "invalid_issuer" };
+  }
+
+  const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+  if (!aud.some((a) => audiences.includes(a))) {
+    return { ok: false, status: 401, error: "invalid_audience" };
+  }
+
+  let keys;
+  try {
+    keys = await getJwks(teamDomain);
+  } catch (err) {
+    return { ok: false, status: 503, error: "jwks_unavailable" };
+  }
+
+  const verifyWith = async (candidateKeys) => {
+    const jwk = candidateKeys.find((k) => k.kid === header.kid) || candidateKeys[0];
+    const { importParams, verifyParams } = importAlgorithm(jwk);
+    const key = await crypto.subtle.importKey("jwk", jwk, importParams, false, ["verify"]);
+    return crypto.subtle.verify(
+      verifyParams,
+      key,
+      b64urlToBytes(parts[2]),
+      new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
+    );
+  };
+
+  let valid = false;
+  try {
+    valid = await verifyWith(keys);
+  } catch (err) {
+    return { ok: false, status: 401, error: "signature_invalid" };
+  }
+
+  if (!valid) {
+    try {
+      jwksCache = { url: null, keys: null, fetchedAt: 0 };
+      const fresh = await getJwks(teamDomain);
+      valid = await verifyWith(fresh);
+    } catch (err) {
+      /* keep valid = false */
+    }
+  }
+
+  if (!valid) return { ok: false, status: 401, error: "signature_invalid" };
+
+  const email = typeof payload.email === "string" ? payload.email : "";
+  if (!email) return { ok: false, status: 401, error: "no_identity" };
+
+  return { ok: true, email, sub: payload.sub };
+}
+
+/* ---------- src/lib/routing.js ---------- */
+export const PUBLIC_PATHS = new Set(["/health"]);
+
+export function isAdminSurface(pathname) {
+  return (
+    pathname === "/admin" ||
+    pathname.startsWith("/admin/") ||
+    pathname === "/api/v1" ||
+    pathname.startsWith("/api/v1/")
+  );
+}
+
+export function requiresAccess(pathname) {
+  return !PUBLIC_PATHS.has(pathname);
+}
+
+/* ---------- src/db/transitions.js ---------- */
+export const ALLOWED_TRANSITIONS = {
+  draft: ["in_review", "archived"],
+  in_review: ["draft", "archived"],
+  archived: ["draft"],
+};
+
+export function isTransitionAllowed(from, to) {
+  if (from === to) return true;
+  return (ALLOWED_TRANSITIONS[from] || []).includes(to);
+}
+
+/* ==========================================================================
+   HARNAIS DE TEST
+   ========================================================================== */
+
+const results = [];
+const check = (suite, name, actual, expected) => {
+  const pass = JSON.stringify(actual) === JSON.stringify(expected);
+  results.push({ suite, name, pass, actual, expected });
+};
+
+const preflight = [];
+const hasSubtle = !!(globalThis.crypto && globalThis.crypto.subtle);
+preflight.push(`crypto.subtle : ${hasSubtle ? "disponible" : "INDISPONIBLE"}`);
+preflight.push(`origine : ${location.protocol}`);
+
+async function run() {
+  /* ---------------- Validation (16) ---------------- */
+  const S1 = "Validation";
+  check(S1, "slug valide accepté", validateSlug("mon-article-seo"), null);
+  check(S1, "slug avec majuscules rejeté", validateSlug("Mon-Article") !== null, true);
+  check(S1, "slug avec tiret double rejeté", validateSlug("mon--article") !== null, true);
+  check(S1, "slug commençant par un tiret rejeté", validateSlug("-abc") !== null, true);
+  check(S1, "slug trop long rejeté", validateSlug("a".repeat(121)) !== null, true);
+  check(S1, "slug vide rejeté", validateSlug("") !== null, true);
+  check(S1, "titre blanc rejeté", validateTitle("   ") !== null, true);
+  check(S1, "titre trop long rejeté", validateTitle("x".repeat(201)) !== null, true);
+  check(S1, "corps vide rejeté", validateBody("") !== null, true);
+  check(S1, "canonical http rejeté", validateCanonicalUrl("http://example.com") !== null, true);
+  check(S1, "canonical https accepté", validateCanonicalUrl("https://example.com/a"), null);
+  check(S1, "canonical invalide rejeté", validateCanonicalUrl("not a url") !== null, true);
+  check(S1, "create valide", validateCreate({ title: "T", slug: "s", body_md: "b" }).value.slug, "s");
+  check(S1, "create sans corps rejeté", validateCreate({ title: "T", slug: "s" }).error !== undefined, true);
+  check(S1, "update vide rejeté", validateUpdate({}).error !== undefined, true);
+  check(S1, "update published passe le validateur (la base doit refuser)", validateUpdate({ status: "published" }).value.status, "published");
+
+  /* ---------------- Transitions (12) ---------------- */
+  const S2 = "Transitions";
+  check(S2, "draft → in_review autorisé", isTransitionAllowed("draft", "in_review"), true);
+  check(S2, "draft → archived autorisé", isTransitionAllowed("draft", "archived"), true);
+  check(S2, "draft → published BLOQUÉ", isTransitionAllowed("draft", "published"), false);
+  check(S2, "draft → approved BLOQUÉ", isTransitionAllowed("draft", "approved"), false);
+  check(S2, "draft → scheduled BLOQUÉ", isTransitionAllowed("draft", "scheduled"), false);
+  check(S2, "draft → publishing BLOQUÉ", isTransitionAllowed("draft", "publishing"), false);
+  check(S2, "draft → failed BLOQUÉ", isTransitionAllowed("draft", "failed"), false);
+  check(S2, "in_review → draft autorisé", isTransitionAllowed("in_review", "draft"), true);
+  check(S2, "in_review → published BLOQUÉ", isTransitionAllowed("in_review", "published"), false);
+  check(S2, "archived → draft autorisé", isTransitionAllowed("archived", "draft"), true);
+  check(S2, "published → draft BLOQUÉ", isTransitionAllowed("published", "draft"), false);
+  check(S2, "statut identique autorisé", isTransitionAllowed("draft", "draft"), true);
+
+  /* ---------------- Routage (9) ---------------- */
+  const S3 = "Routage";
+  check(S3, "/health public", requiresAccess("/health"), false);
+  check(S3, "/test protégé", requiresAccess("/test"), true);
+  check(S3, "/chat protégé", requiresAccess("/chat"), true);
+  check(S3, "/agent protégé", requiresAccess("/agent"), true);
+  check(S3, "/workflow protégé", requiresAccess("/workflow"), true);
+  check(S3, "/admin est surface admin", isAdminSurface("/admin"), true);
+  check(S3, "/admin/item/x est surface admin", isAdminSurface("/admin/item/x"), true);
+  check(S3, "/api/v1/content est surface admin", isAdminSurface("/api/v1/content"), true);
+  check(S3, "/chat n'est PAS surface admin", isAdminSurface("/chat"), false);
+
+  /* ---------------- CSRF (8) ---------------- */
+  const S4 = "CSRF";
+  if (!hasSubtle) {
+    for (const n of ["jeton valide accepté", "mauvaise identité rejetée", "jeton absent rejeté",
+      "jeton malformé rejeté", "jeton falsifié rejeté", "mauvais secret rejeté",
+      "secret absent rejeté", "jeton expiré rejeté"]) {
+      results.push({ suite: S4, name: n, pass: false, actual: "crypto.subtle indisponible", expected: "exécution" });
+    }
+  } else {
+    const env = { CSRF_SECRET: "test-secret-0123456789abcdef0123456789abcdef" };
+    const idA = { sub: "user-A", email: "a@example.com" };
+    const idB = { sub: "user-B", email: "b@example.com" };
+
+    const token = await issueCsrfToken(env, idA);
+    check(S4, "jeton valide accepté", await verifyCsrfToken(env, idA, token), true);
+    check(S4, "mauvaise identité rejetée", await verifyCsrfToken(env, idB, token), false);
+    check(S4, "jeton absent rejeté", await verifyCsrfToken(env, idA, undefined), false);
+    check(S4, "jeton malformé rejeté", await verifyCsrfToken(env, idA, "not-a-token"), false);
+    check(S4, "jeton falsifié rejeté", await verifyCsrfToken(env, idA, "x" + token.slice(1)), false);
+    check(S4, "mauvais secret rejeté", await verifyCsrfToken({ CSRF_SECRET: "other-secret-0123456789abcdef0123456789" }, idA, token), false);
+    check(S4, "secret absent rejeté", await verifyCsrfToken({}, idA, token), false);
+
+    const enc = toB64url(new TextEncoder().encode(JSON.stringify({ sub: "user-A", exp: Date.now() - 1000, n: "x" })));
+    const hkey = await importKey(env.CSRF_SECRET);
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", hkey, new TextEncoder().encode(enc)));
+    const expired = enc + "." + toB64url(sig);
+    check(S4, "jeton expiré rejeté", await verifyCsrfToken(env, idA, expired), false);
+  }
+
+  /* ---------------- JWT Access (11) ---------------- */
+  const S5 = "JWT Access";
+  if (!hasSubtle) {
+    for (const n of ["AUD1 accepté", "AUD2 accepté (multi-AUD)", "aud en tableau accepté",
+      "mauvais aud rejeté", "jeton expiré rejeté", "mauvais iss rejeté",
+      "signature falsifiée rejetée", "en-tête absent rejeté", "config placeholder rejetée",
+      "team domain avec schéma normalisé", "email extrait"]) {
+      results.push({ suite: S5, name: n, pass: false, actual: "crypto.subtle indisponible", expected: "exécution" });
+    }
+  } else {
+    const kp = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const pubJwk = await crypto.subtle.exportKey("jwk", kp.publicKey);
+    pubJwk.kid = "test-kid";
+    pubJwk.alg = "ES256";
+    pubJwk.use = "sig";
+
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response(JSON.stringify({ keys: [pubJwk] }), { status: 200, headers: { "Content-Type": "application/json" } });
+
+    const b64 = (o) => toB64url(new TextEncoder().encode(JSON.stringify(o)));
+    const signJwt = async (payload) => {
+      const h = b64({ alg: "ES256", kid: "test-kid", typ: "JWT" });
+      const p = b64(payload);
+      const s = new Uint8Array(await crypto.subtle.sign(
+        { name: "ECDSA", hash: "SHA-256" }, kp.privateKey, new TextEncoder().encode(h + "." + p),
+      ));
+      return h + "." + p + "." + toB64url(s);
+    };
+    const req = (t) => ({ headers: new Headers(t ? { "Cf-Access-Jwt-Assertion": t } : {}) });
+
+    const accessEnv = { ACCESS_TEAM_DOMAIN: "test.cloudflareaccess.com", ACCESS_AUD_ADMIN: "AUD1,AUD2" };
+    const base = {
+      iss: "https://test.cloudflareaccess.com",
+      exp: Math.floor(Date.now() / 1000) + 3600,
+      email: "op@example.com",
+      sub: "user-A",
+    };
+
+    const r1 = await verifyAccessJwt(req(await signJwt({ ...base, aud: "AUD1" })), accessEnv);
+    check(S5, "AUD1 accepté", r1.ok, true);
+    check(S5, "email extrait", r1.email, "op@example.com");
+    check(S5, "AUD2 accepté (multi-AUD)", (await verifyAccessJwt(req(await signJwt({ ...base, aud: "AUD2" })), accessEnv)).ok, true);
+    check(S5, "aud en tableau accepté", (await verifyAccessJwt(req(await signJwt({ ...base, aud: ["AUD2"] })), accessEnv)).ok, true);
+    check(S5, "mauvais aud rejeté", (await verifyAccessJwt(req(await signJwt({ ...base, aud: "AUD3" })), accessEnv)).error, "invalid_audience");
+    check(S5, "jeton expiré rejeté", (await verifyAccessJwt(req(await signJwt({ ...base, aud: "AUD1", exp: Math.floor(Date.now() / 1000) - 600 })), accessEnv)).error, "token_expired");
+    check(S5, "mauvais iss rejeté", (await verifyAccessJwt(req(await signJwt({ ...base, aud: "AUD1", iss: "https://evil.example.com" })), accessEnv)).error, "invalid_issuer");
+
+    const good = await signJwt({ ...base, aud: "AUD1" });
+    check(S5, "signature falsifiée rejetée", (await verifyAccessJwt(req(good.slice(0, -6) + "AAAAAA"), accessEnv)).error, "signature_invalid");
+    check(S5, "en-tête absent rejeté", (await verifyAccessJwt(req(null), accessEnv)).error, "missing_access_token");
+    check(S5, "config placeholder rejetée", (await verifyAccessJwt(req(good), { ACCESS_TEAM_DOMAIN: "REPLACE_ME.cloudflareaccess.com", ACCESS_AUD_ADMIN: "AUD1" })).error, "access_not_configured");
+    check(S5, "team domain avec schéma normalisé", (await verifyAccessJwt(req(good), { ACCESS_TEAM_DOMAIN: "https://test.cloudflareaccess.com/", ACCESS_AUD_ADMIN: "AUD1" })).ok, true);
+
+    globalThis.fetch = realFetch;
+  }
+}
+
+/* ==========================================================================
+   RENDU
+   ========================================================================== */
+
+function render() {
+  const total = results.length;
+  const passed = results.filter((r) => r.pass).length;
+  const failed = total - passed;
+
+  document.getElementById("n-total").textContent = String(total);
+  document.getElementById("n-pass").textContent = String(passed);
+  document.getElementById("n-fail").textContent = String(failed);
+
+  const verdict = document.getElementById("verdict");
+  if (failed === 0) {
+    verdict.className = "verdict pass";
+    verdict.textContent = `SUCCÈS — ${passed}/${total} tests réussis`;
+  } else {
+    verdict.className = "verdict fail";
+    verdict.textContent = `ÉCHEC — ${failed} test(s) en échec sur ${total}`;
+  }
+
+  document.getElementById("preflight").innerHTML = preflight.map((p) => `<b>${p}</b>`).join(" · ");
+
+  const tbody = document.getElementById("rows");
+  tbody.textContent = "";
+  const filter = document.querySelector('.filters button[aria-pressed="true"]').dataset.filter;
+
+  for (const r of results) {
+    if (filter === "fail" && r.pass) continue;
+    if (filter === "pass" && !r.pass) continue;
+
+    const tr = document.createElement("tr");
+
+    const tdRes = document.createElement("td");
+    const badge = document.createElement("span");
+    badge.className = "badge " + (r.pass ? "pass" : "fail");
+    badge.textContent = r.pass ? "PASS" : "FAIL";
+    tdRes.appendChild(badge);
+
+    const tdSuite = document.createElement("td");
+    tdSuite.className = "suite";
+    tdSuite.textContent = r.suite;
+
+    const tdName = document.createElement("td");
+    tdName.textContent = r.name;
+    if (!r.pass) {
+      const d = document.createElement("div");
+      d.className = "detail";
+      d.textContent = `attendu : ${JSON.stringify(r.expected)} — obtenu : ${JSON.stringify(r.actual)}`;
+      tdName.appendChild(d);
+    }
+
+    tr.appendChild(tdRes);
+    tr.appendChild(tdSuite);
+    tr.appendChild(tdName);
+    tbody.appendChild(tr);
+  }
+
+  if (tbody.children.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 3;
+    td.className = "suite";
+    td.textContent = "Aucun test ne correspond au filtre.";
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+}
+
+document.querySelectorAll(".filters button").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".filters button").forEach((b) => b.setAttribute("aria-pressed", "false"));
+    btn.setAttribute("aria-pressed", "true");
+    render();
+  });
+});
+
+try {
+  await run();
+  render();
+} catch (err) {
+  const verdict = document.getElementById("verdict");
+  verdict.className = "verdict fail";
+  verdict.textContent = "Erreur d'exécution : " + (err && err.message ? err.message : String(err));
+  document.getElementById("preflight").innerHTML = preflight.map((p) => `<b>${p}</b>`).join(" · ");
+  document.getElementById("rows").innerHTML =
+    '<tr><td colspan="3" class="suite">Le harnais n\'a pas pu démarrer. Vérifiez que crypto.subtle est disponible.</td></tr>';
+}
+</script>
+</body>
+</html>
