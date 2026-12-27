@@ -1,0 +1,698 @@
+```html
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>E6 — Version, concurrence et If-Match</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:1.25rem .75rem 3rem; font-family:-apple-system,BlinkMacSystemFont,sans-serif;
+         background:#f6f7f9; color:#16181d; -webkit-text-size-adjust:100%; }
+  main { max-width:780px; margin:0 auto; }
+  h1 { font-size:1.15rem; margin:0 0 .2rem; }
+  .sub { font-size:.75rem; color:#6b7280; margin:0 0 1rem; font-family:ui-monospace,Menlo,monospace; }
+  .card { background:#fff; border:1px solid #e5e7eb; border-radius:10px; padding:.9rem; margin-bottom:1rem; }
+  .stats { display:flex; gap:1.2rem; }
+  .stat { display:flex; flex-direction:column; }
+  .stat .n { font-size:1.7rem; font-weight:800; line-height:1; }
+  .stat .l { font-size:.62rem; text-transform:uppercase; letter-spacing:.07em; color:#6b7280; margin-top:.2rem; }
+  .ok{color:#15803d}.ko{color:#b91c1c}.nu{color:#374151}
+  .verdict { margin-top:.8rem; padding:.6rem .8rem; border-radius:8px; font-weight:700; font-size:.82rem; }
+  .verdict.pass{background:#f0fdf4;border:1px solid #bbf7d0;color:#15803d}
+  .verdict.fail{background:#fef2f2;border:1px solid #fecaca;color:#b91c1c}
+  .verdict.wait{background:#fefce8;border:1px solid #fde68a;color:#92400e}
+  .pre { font-size:.72rem; color:#6b7280; margin-top:.6rem; }
+  table { width:100%; border-collapse:collapse; font-size:.8rem; }
+  th,td { text-align:left; padding:.4rem .3rem; border-bottom:1px solid #eef0f3; vertical-align:top; }
+  th { font-size:.62rem; text-transform:uppercase; letter-spacing:.06em; color:#6b7280; }
+  .badge { display:inline-block; padding:.08rem .4rem; border-radius:999px; font-size:.6rem; font-weight:800; }
+  .badge.pass{background:#dcfce7;color:#15803d}
+  .badge.fail{background:#fee2e2;color:#b91c1c}
+  .suite { font-size:.6rem; text-transform:uppercase; letter-spacing:.05em; color:#6b7280; }
+  .detail { font-family:ui-monospace,Menlo,monospace; font-size:.68rem; color:#b91c1c; margin-top:.15rem; word-break:break-word; }
+  @media (prefers-color-scheme:dark){
+    body{background:#0f1115;color:#e6e8ec}
+    .card{background:#15181e;border-color:#262b34}
+    th,td{border-color:#262b34}
+    .verdict.pass{background:#0d1f14;border-color:#1c5133}
+    .verdict.fail{background:#23100f;border-color:#5c2320}
+    .verdict.wait{background:#1f1a08;border-color:#5c4a10}
+    .badge.pass{background:#14351f;color:#6ee7a0}
+    .badge.fail{background:#3a1512;color:#fca5a5}
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>E6 — Version, concurrence et If-Match</h1>
+  <p class="sub">41 assertions · 15 scénarios Version + 12 cas If-Match · autonome</p>
+  <div class="card">
+    <div class="stats">
+      <div class="stat"><span class="n nu" id="n-total">—</span><span class="l">Total</span></div>
+      <div class="stat"><span class="n ok" id="n-pass">—</span><span class="l">Réussis</span></div>
+      <div class="stat"><span class="n ko" id="n-fail">—</span><span class="l">Échoués</span></div>
+    </div>
+    <div class="verdict wait" id="verdict">Exécution…</div>
+    <div class="pre" id="preflight"></div>
+  </div>
+  <div class="card">
+    <table>
+      <thead><tr><th style="width:34px">#</th><th style="width:62px">Rés.</th><th style="width:86px">Suite</th><th>Cas</th></tr></thead>
+      <tbody id="rows"><tr><td colspan="4" class="suite">Chargement…</td></tr></tbody>
+    </table>
+  </div>
+</main>
+
+<script type="module">
+/* ==========================================================================
+   MODULES INTÉGRÉS — copiés depuis src/, corps identiques.
+   Seules les fonctions nécessaires aux 4 opérations testées sont incluses.
+   Aucun import, aucun appel réseau.
+   ========================================================================== */
+
+/* ---------- src/db/index.js ---------- */
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function uuid() {
+  return crypto.randomUUID();
+}
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function first(env, sql, params = []) {
+  return env.DB.prepare(sql).bind(...params).first();
+}
+
+async function batch(env, statements) {
+  return env.DB.batch(statements);
+}
+
+function auditStatementIf(env, entry, guardSql, guardParams = []) {
+  return env.DB.prepare(
+    `INSERT INTO audit_log (id, actor, action, entity, entity_id, metadata, created_at)
+     SELECT ?, ?, ?, ?, ?, ?, ?
+      WHERE EXISTS (${guardSql})`,
+  ).bind(
+    uuid(),
+    entry.actor,
+    entry.action,
+    entry.entity,
+    entry.entityId || null,
+    entry.metadata ? JSON.stringify(entry.metadata) : null,
+    entry.at || nowIso(),
+    ...guardParams,
+  );
+}
+
+/* ---------- src/db/transitions.js ---------- */
+const ALLOWED_TRANSITIONS = {
+  draft: ["in_review", "archived"],
+  in_review: ["draft", "archived"],
+  archived: ["draft"],
+};
+
+function isTransitionAllowed(from, to) {
+  if (from === to) return true;
+  return (ALLOWED_TRANSITIONS[from] || []).includes(to);
+}
+
+/* ---------- src/db/content.js ---------- */
+async function getContent(env, id, { includeDeleted = false } = {}) {
+  const item = await first(
+    env,
+    `SELECT * FROM content_items WHERE id = ?${includeDeleted ? "" : " AND deleted_at IS NULL"}`,
+    [id],
+  );
+  if (!item) return null;
+
+  let revision = null;
+  if (item.current_revision_id) {
+    revision = await first(env, `SELECT * FROM content_revisions WHERE id = ?`, [
+      item.current_revision_id,
+    ]);
+  }
+
+  return { ...item, current_revision: revision };
+}
+
+async function updateContent(env, actor, id, patch, expectedVersion) {
+  const item = await getContent(env, id);
+  if (!item) return { error: "not_found" };
+
+  if (expectedVersion !== undefined && expectedVersion !== null) {
+    if (Number(expectedVersion) !== item.version) {
+      return { error: "conflict", current_version: item.version };
+    }
+  }
+
+  if (patch.status && !isTransitionAllowed(item.status, patch.status)) {
+    return { error: "invalid_transition", from: item.status, to: patch.status };
+  }
+
+  const at = nowIso();
+  const sets = [];
+  const params = [];
+
+  if (patch.title !== undefined) {
+    sets.push("title = ?");
+    params.push(patch.title);
+  }
+  if (patch.slug !== undefined) {
+    sets.push("slug = ?");
+    params.push(patch.slug);
+  }
+  if (patch.status !== undefined) {
+    sets.push("status = ?");
+    params.push(patch.status);
+  }
+  sets.push("updated_at = ?");
+  params.push(at);
+  sets.push("version = version + 1");
+
+  params.push(id, item.version);
+
+  const results = await batch(env, [
+    env.DB.prepare(
+      `UPDATE content_items
+          SET ${sets.join(", ")}
+        WHERE id = ? AND version = ? AND deleted_at IS NULL`,
+    ).bind(...params),
+    auditStatementIf(
+      env,
+      {
+        actor,
+        action: "content.update",
+        entity: "content_item",
+        entityId: id,
+        metadata: { patch, previous_status: item.status, previous_version: item.version },
+        at,
+      },
+      "SELECT 1 FROM content_items WHERE id = ? AND version = ?",
+      [id, item.version + 1],
+    ),
+  ]);
+
+  const changes = results?.[0]?.meta?.changes;
+  if (changes === 0) {
+    const current = await getContent(env, id);
+    return { error: "conflict", current_version: current ? current.version : null };
+  }
+
+  const updated = await getContent(env, id);
+  return { item: updated, version: updated ? updated.version : null };
+}
+
+async function softDelete(env, actor, id) {
+  const item = await getContent(env, id);
+  if (!item) return { error: "not_found" };
+
+  const at = nowIso();
+  const results = await batch(env, [
+    env.DB.prepare(
+      `UPDATE content_items
+          SET deleted_at = ?, updated_at = ?, version = version + 1
+        WHERE id = ? AND version = ? AND deleted_at IS NULL`,
+    ).bind(at, at, id, item.version),
+    auditStatementIf(
+      env,
+      {
+        actor,
+        action: "content.delete",
+        entity: "content_item",
+        entityId: id,
+        metadata: { soft: true, previous_version: item.version },
+        at,
+      },
+      "SELECT 1 FROM content_items WHERE id = ? AND version = ?",
+      [id, item.version + 1],
+    ),
+  ]);
+
+  const changes = results?.[0]?.meta?.changes;
+  if (changes === 0) {
+    const current = await getContent(env, id, { includeDeleted: true });
+    if (current && current.deleted_at) return { error: "already_deleted" };
+    return { error: "conflict", current_version: current ? current.version : null };
+  }
+
+  return { ok: true, version: item.version + 1 };
+}
+
+async function restoreContent(env, actor, id) {
+  const item = await getContent(env, id, { includeDeleted: true });
+  if (!item) return { error: "not_found" };
+  if (!item.deleted_at) return { error: "not_deleted" };
+
+  const clash = await first(
+    env,
+    `SELECT id FROM content_items
+      WHERE slug = ? AND deleted_at IS NULL AND id != ?
+      LIMIT 1`,
+    [item.slug, id],
+  );
+  if (clash) {
+    return { error: "slug_taken", slug: item.slug, conflicting_id: clash.id };
+  }
+
+  const at = nowIso();
+  const results = await batch(env, [
+    env.DB.prepare(
+      `UPDATE content_items
+          SET deleted_at = NULL, updated_at = ?, version = version + 1
+        WHERE id = ? AND version = ? AND deleted_at IS NOT NULL`,
+    ).bind(at, id, item.version),
+    auditStatementIf(
+      env,
+      {
+        actor,
+        action: "content.restore",
+        entity: "content_item",
+        entityId: id,
+        metadata: { previous_version: item.version },
+        at,
+      },
+      "SELECT 1 FROM content_items WHERE id = ? AND version = ?",
+      [id, item.version + 1],
+    ),
+  ]);
+
+  const changes = results?.[0]?.meta?.changes;
+  if (changes === 0) {
+    const current = await getContent(env, id, { includeDeleted: true });
+    if (current && !current.deleted_at) return { error: "not_deleted" };
+    return { error: "conflict", current_version: current ? current.version : null };
+  }
+
+  const restored = await getContent(env, id);
+  return { item: restored, version: restored ? restored.version : null };
+}
+
+async function createRevision(env, actor, id, input, expectedVersion) {
+  const item = await getContent(env, id);
+  if (!item) return { error: "not_found" };
+
+  if (expectedVersion !== undefined && expectedVersion !== null) {
+    if (Number(expectedVersion) !== item.version) {
+      return { error: "conflict", current_version: item.version };
+    }
+  }
+
+  const maxRow = await first(
+    env,
+    `SELECT COALESCE(MAX(revision_no), 0) AS max_no FROM content_revisions WHERE content_item_id = ?`,
+    [id],
+  );
+  const nextNo = (maxRow?.max_no || 0) + 1;
+
+  const revisionId = uuid();
+  const at = nowIso();
+  const hash = await sha256Hex(input.body_md);
+
+  const nextVersion = item.version + 1;
+  const results = await batch(env, [
+    env.DB.prepare(
+      `UPDATE content_items
+          SET current_revision_id = ?, updated_at = ?, version = version + 1
+        WHERE id = ? AND version = ? AND deleted_at IS NULL`,
+    ).bind(revisionId, at, id, item.version),
+    env.DB.prepare(
+      `INSERT INTO content_revisions
+         (id, content_item_id, revision_no, body_md, meta_title, meta_description,
+          canonical_url, content_hash, source, created_by, created_at)
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+        WHERE EXISTS (SELECT 1 FROM content_items WHERE id = ? AND version = ?)`,
+    ).bind(
+      revisionId,
+      id,
+      nextNo,
+      input.body_md,
+      input.meta_title,
+      input.meta_description,
+      input.canonical_url,
+      hash,
+      input.source || "human",
+      actor,
+      at,
+      id,
+      nextVersion,
+    ),
+    auditStatementIf(
+      env,
+      {
+        actor,
+        action: "revision.create",
+        entity: "content_item",
+        entityId: id,
+        metadata: { revision_no: nextNo, revision_id: revisionId, previous_version: item.version },
+        at,
+      },
+      "SELECT 1 FROM content_items WHERE id = ? AND version = ?",
+      [id, nextVersion],
+    ),
+  ]);
+
+  const changes = results?.[0]?.meta?.changes;
+  if (changes === 0) {
+    const current = await getContent(env, id);
+    return {
+      error: "conflict",
+      current_version: current ? current.version : null,
+      current_revision_id: current ? current.current_revision_id : null,
+    };
+  }
+
+  const updated = await getContent(env, id);
+  return {
+    item: updated,
+    revision_id: revisionId,
+    revision_no: nextNo,
+    version: updated ? updated.version : null,
+  };
+}
+
+/* ---------- src/routes/api-v1.js ---------- */
+function parseIfMatch(request) {
+  const raw = request.headers.get("If-Match");
+  if (raw === null) return { kind: "absent" };
+
+  const value = raw.trim();
+  if (value === "") return { kind: "invalid" };
+  if (value === "*") return { kind: "any" };
+
+  const withoutWeak = value.replace(/^W\//i, "").trim();
+  const match = withoutWeak.match(/^"(\d+)"$/) || withoutWeak.match(/^(\d+)$/);
+  if (!match) return { kind: "invalid" };
+
+  const version = Number(match[1]);
+  if (!Number.isSafeInteger(version) || version < 1) return { kind: "invalid" };
+
+  return { kind: "version", value: version };
+}
+
+/* ==========================================================================
+   env.DB SIMULÉ
+   - first() honore « AND deleted_at IS NULL » comme le vrai getContent.
+   - batch() lit la version de garde dans les paramètres de la 1re instruction
+     et la compare à la version réelle : la garde D1 est réellement simulée.
+   - staleReads fige la lecture pour reproduire une vraie course.
+   ========================================================================== */
+function makeEnv(opts = {}) {
+  const {
+    version = 1,
+    deletedAt = null,
+    clash = null,
+    forceChanges = null,
+    staleReads = false,
+    deleteOnBatch = false,
+  } = opts;
+
+  const snapshot = { version, deletedAt };
+  const state = {
+    item: {
+      id: "item-1", slug: "slug-1", title: "Titre", status: "draft",
+      version, current_revision_id: "rev-1", created_by: "t@e.c",
+      created_at: "2026-01-01T00:00:00.000Z", updated_at: "2026-01-01T00:00:00.000Z",
+      deleted_at: deletedAt,
+    },
+    calls: [],
+  };
+
+  const revision = { id: "rev-1", content_hash: "hash-1", revision_no: 1 };
+
+  const db = {
+    prepare(sql) {
+      return {
+        sql,
+        params: [],
+        bind(...params) { this.params = params; return this; },
+        async first() {
+          state.calls.push({ kind: "first", sql, params: this.params });
+          if (sql.includes("WHERE slug = ?")) return clash;
+          if (sql.includes("MAX(revision_no)")) return { max_no: 1 };
+          if (sql.includes("FROM content_items")) {
+            const excludesDeleted = sql.includes("AND deleted_at IS NULL");
+            if (excludesDeleted && state.item.deleted_at) return null;
+            if (staleReads) {
+              return { ...state.item, version: snapshot.version, deleted_at: snapshot.deletedAt,
+                       current_revision: revision };
+            }
+            return { ...state.item, current_revision: revision };
+          }
+          if (sql.includes("FROM content_revisions")) return revision;
+          return null;
+        },
+        async all() { state.calls.push({ kind: "all", sql, params: this.params }); return { results: [] }; },
+        async run() { state.calls.push({ kind: "run", sql, params: this.params }); return { meta: { changes: 1 } }; },
+      };
+    },
+
+    async batch(statements) {
+      state.calls.push({ kind: "batch", count: statements.length });
+
+      const firstStmt = statements[0];
+      const guard = firstStmt && Array.isArray(firstStmt.params)
+        ? firstStmt.params[firstStmt.params.length - 1]
+        : undefined;
+      const guardOk = guard === undefined ? true : guard === state.item.version;
+      const effective = forceChanges !== null ? forceChanges : guardOk ? 1 : 0;
+
+      if (deleteOnBatch) state.item.deleted_at = "2026-01-01T00:00:01.000Z";
+
+      if (effective === 1) {
+        state.item.version += 1;
+        state.item.updated_at = "2026-01-01T00:00:01.000Z";
+        if (statements.length === 3) state.item.current_revision_id = "rev-new";
+      }
+
+      return statements.map((_, i) => ({
+        meta: { changes: i === 0 ? effective : effective === 1 ? 1 : 0 },
+      }));
+    },
+  };
+
+  return { env: { DB: db }, state };
+}
+
+/* ==========================================================================
+   LES 41 ASSERTIONS
+   ========================================================================== */
+const results = [];
+const check = (suite, name, actual, expected) => {
+  const pass = JSON.stringify(actual) === JSON.stringify(expected);
+  results.push({ suite, name, pass, actual, expected });
+};
+
+async function run() {
+  const S = "Version";
+  const H = "If-Match";
+
+  /* 1 */
+  {
+    const { env, state } = makeEnv({ version: 3 });
+    const r = await updateContent(env, "a@b.c", "item-1", { title: "Nouveau" }, 3);
+    check(S, "updateContent version correcte → succès", r.error, undefined);
+    check(S, "updateContent incrémente la version", state.item.version, 4);
+    check(S, "updateContent renvoie la nouvelle version", r.version, 4);
+  }
+
+  /* 2 */
+  {
+    const { env, state } = makeEnv({ version: 3 });
+    const r = await updateContent(env, "a@b.c", "item-1", { title: "X" }, 2);
+    check(S, "updateContent version périmée → conflit", r.error, "conflict");
+    check(S, "updateContent version périmée → version courante", r.current_version, 3);
+    check(S, "updateContent version périmée → aucun batch",
+      state.calls.some((c) => c.kind === "batch"), false);
+  }
+
+  /* 3 */
+  {
+    const { env } = makeEnv({ version: 3, forceChanges: 0 });
+    const r = await updateContent(env, "a@b.c", "item-1", { title: "X" }, 3);
+    check(S, "updateContent changes=0 → conflit", r.error, "conflict");
+  }
+
+  /* 4 — deux écritures séquentielles, même version fournie */
+  {
+    const { env, state } = makeEnv({ version: 1 });
+    const firstRun = await updateContent(env, "a@b.c", "item-1", { title: "A" }, 1);
+    const secondRun = await updateContent(env, "a@b.c", "item-1", { title: "B" }, 1);
+    check(S, "2 écritures même version → la 1re réussit", firstRun.error, undefined);
+    check(S, "2 écritures même version → la 2e échoue", secondRun.error, "conflict");
+    check(S, "2 écritures même version → version finale = 2", state.item.version, 2);
+  }
+
+  /* 5 — VRAIE course : les deux lisent la version 1, la garde D1 bloque la 2e */
+  {
+    const { env, state } = makeEnv({ version: 1, staleReads: true });
+    const firstRun = await updateContent(env, "a@b.c", "item-1", { title: "A" }, 1);
+    const secondRun = await updateContent(env, "a@b.c", "item-1", { title: "B" }, 1);
+    check(S, "course : la 1re réussit", firstRun.error, undefined);
+    check(S, "course : la 2e bloquée par la garde D1", secondRun.error, "conflict");
+    check(S, "course : une seule écriture appliquée", state.item.version, 2);
+  }
+
+  /* 6 */
+  {
+    const { env, state } = makeEnv({ version: 5 });
+    const r = await softDelete(env, "a@b.c", "item-1");
+    check(S, "softDelete → succès", r.ok, true);
+    check(S, "softDelete incrémente la version", state.item.version, 6);
+  }
+
+  /* 7 — déjà supprimé : getContent l'exclut → not_found */
+  {
+    const { env } = makeEnv({ version: 5, deletedAt: "2026-01-01T00:00:00.000Z" });
+    const r = await softDelete(env, "a@b.c", "item-1");
+    check(S, "softDelete déjà supprimé → not_found", r.error, "not_found");
+  }
+
+  /* 8 — course : supprimé entre la lecture et l'écriture */
+  {
+    const { env } = makeEnv({ version: 5, forceChanges: 0, deleteOnBatch: true });
+    const r = await softDelete(env, "a@b.c", "item-1");
+    check(S, "softDelete course → already_deleted", r.error, "already_deleted");
+  }
+
+  /* 9 */
+  {
+    const { env, state } = makeEnv({ version: 7, deletedAt: "2026-01-01T00:00:00.000Z" });
+    const r = await restoreContent(env, "a@b.c", "item-1");
+    check(S, "restoreContent → succès", r.error, undefined);
+    check(S, "restoreContent incrémente la version", state.item.version, 8);
+  }
+
+  /* 10 */
+  {
+    const { env } = makeEnv({ version: 7, deletedAt: null });
+    const r = await restoreContent(env, "a@b.c", "item-1");
+    check(S, "restoreContent non supprimé → not_deleted", r.error, "not_deleted");
+  }
+
+  /* 11 */
+  {
+    const { env } = makeEnv({ version: 7, deletedAt: "2026-01-01T00:00:00.000Z", clash: { id: "item-2" } });
+    const r = await restoreContent(env, "a@b.c", "item-1");
+    check(S, "restoreContent conflit de slug → slug_taken", r.error, "slug_taken");
+    check(S, "restoreContent conflit → id en conflit", r.conflicting_id, "item-2");
+  }
+
+  /* 12 */
+  {
+    const { env, state } = makeEnv({ version: 2 });
+    const r = await createRevision(env, "a@b.c", "item-1", { body_md: "# Test" }, 2);
+    check(S, "createRevision version correcte → succès", r.error, undefined);
+    check(S, "createRevision incrémente la version", state.item.version, 3);
+    check(S, "createRevision renvoie revision_no", r.revision_no, 2);
+  }
+
+  /* 13 */
+  {
+    const { env, state } = makeEnv({ version: 2 });
+    const r = await createRevision(env, "a@b.c", "item-1", { body_md: "# Test" }, 1);
+    check(S, "createRevision version périmée → conflit", r.error, "conflict");
+    check(S, "createRevision version périmée → aucun batch",
+      state.calls.some((c) => c.kind === "batch"), false);
+  }
+
+  /* 14 */
+  {
+    const { env } = makeEnv({ version: 2, forceChanges: 0 });
+    const r = await createRevision(env, "a@b.c", "item-1", { body_md: "# Test" }, 2);
+    check(S, "createRevision changes=0 → conflit", r.error, "conflict");
+  }
+
+  /* 15 — sans If-Match : aucune contrainte de version */
+  {
+    const { env } = makeEnv({ version: 9 });
+    const r = await updateContent(env, "a@b.c", "item-1", { title: "Sans ETag" }, undefined);
+    check(S, "updateContent sans version → succès", r.error, undefined);
+  }
+
+  /* ---------------- parseIfMatch ---------------- */
+  const hdr = (v) => ({ headers: new Headers(v === undefined ? {} : { "If-Match": v }) });
+
+  check(H, "en-tête absent → absent", parseIfMatch(hdr()).kind, "absent");
+  check(H, "« 3 » nu → version 3", parseIfMatch(hdr("3")), { kind: "version", value: 3 });
+  check(H, "« \"3\" » quoté → version 3", parseIfMatch(hdr('"3"')), { kind: "version", value: 3 });
+  check(H, "« W/\"3\" » faible → version 3", parseIfMatch(hdr('W/"3"')), { kind: "version", value: 3 });
+  check(H, "« * » → any", parseIfMatch(hdr("*")).kind, "any");
+  check(H, "« abc » malformé → invalid", parseIfMatch(hdr("abc")).kind, "invalid");
+  check(H, "« 3abc » malformé → invalid", parseIfMatch(hdr("3abc")).kind, "invalid");
+  check(H, "« 0 » invalide → invalid", parseIfMatch(hdr("0")).kind, "invalid");
+  check(H, "« -1 » invalide → invalid", parseIfMatch(hdr("-1")).kind, "invalid");
+  check(H, "« 1.5 » invalide → invalid", parseIfMatch(hdr("1.5")).kind, "invalid");
+  check(H, "chaîne vide → invalid", parseIfMatch(hdr("")).kind, "invalid");
+  check(H, "« \"3 » non fermé → invalid", parseIfMatch(hdr('"3')).kind, "invalid");
+}
+
+/* ==========================================================================
+   RENDU
+   ========================================================================== */
+function render() {
+  const total = results.length;
+  const passed = results.filter((r) => r.pass).length;
+  const failed = total - passed;
+
+  document.getElementById("n-total").textContent = String(total);
+  document.getElementById("n-pass").textContent = String(passed);
+  document.getElementById("n-fail").textContent = String(failed);
+
+  const v = document.getElementById("verdict");
+  if (failed === 0) {
+    v.className = "verdict pass";
+    v.textContent = `SUCCÈS — ${passed}/${total} assertions réussies`;
+  } else {
+    v.className = "verdict fail";
+    v.textContent = `ÉCHEC — ${failed} assertion(s) en échec sur ${total}`;
+  }
+
+  document.getElementById("preflight").textContent =
+    `crypto.subtle : ${globalThis.crypto && globalThis.crypto.subtle ? "disponible" : "INDISPONIBLE"} · origine : ${location.protocol}`;
+
+  const tbody = document.getElementById("rows");
+  tbody.textContent = "";
+  results.forEach((r, index) => {
+    const tr = document.createElement("tr");
+    const tdNum = document.createElement("td");
+    tdNum.className = "suite";
+    tdNum.textContent = String(index + 1);
+    const td1 = document.createElement("td");
+    const b = document.createElement("span");
+    b.className = "badge " + (r.pass ? "pass" : "fail");
+    b.textContent = r.pass ? "PASS" : "FAIL";
+    td1.appendChild(b);
+    const td2 = document.createElement("td");
+    td2.className = "suite";
+    td2.textContent = r.suite;
+    const td3 = document.createElement("td");
+    td3.textContent = r.name;
+    if (!r.pass) {
+      const d = document.createElement("div");
+      d.className = "detail";
+      d.textContent = `attendu : ${JSON.stringify(r.expected)} — obtenu : ${JSON.stringify(r.actual)}`;
+      td3.appendChild(d);
+    }
+    tr.appendChild(tdNum); tr.appendChild(td1); tr.appendChild(td2); tr.appendChild(td3);
+    tbody.appendChild(tr);
+  });
+}
+
+try {
+  await run();
+  render();
+} catch (err) {
+  const v = document.getElementById("verdict");
+  v.className = "verdict fail";
+  v.textContent = "Erreur d'exécution : " + (err && err.message ? err.message : String(err));
+}
+</script>
+</body>
+</html>
